@@ -22,11 +22,13 @@ network_policies:
       - path: /usr/libexec/git-core/git-remote-http
       - path: /usr/libexec/git-core/git-remote-https
 
-  # The Claude API. List the program that makes the requests: the path depends on the image.
+  # The Claude API, for Claude Code. Claude Code calls the API from its own native
+  # binary, claude.exe in the npm package, not from node. This path matches an npm
+  # install anywhere under /sandbox: change it to where your image has Claude Code.
   claude:
     name: claude
     endpoints:
       - host: api.anthropic.com
         port: 443
     binaries:
-      - path: /usr/bin/curl
+      - path: "/sandbox/**/claude.exe"

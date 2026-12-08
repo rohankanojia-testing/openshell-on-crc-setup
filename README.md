@@ -87,9 +87,10 @@ OpenShell denies every outbound connection of a sandbox until a sandbox policy
 allows it. `demo-policy.yaml` is an example that allows:
 
 - Git over HTTPS from `github.com`, for the `git` programs only
-- `api.anthropic.com`, for the programs listed under `binaries`. It lists
-  `/usr/bin/curl`, which is what it was tested with: replace it with the
-  program that calls the API in your sandbox image.
+- `api.anthropic.com`, for Claude Code. Claude Code calls the API from its own
+  native binary (`claude.exe` in the `@anthropic-ai/claude-code` npm package),
+  not from `node`. The rule matches an npm install anywhere under `/sandbox`:
+  change the path to where your sandbox image has Claude Code.
 
 Everything else stays denied. A blocked connection shows up as a `DENIED` line,
 with the program and the host, in the log of the sandbox's supervisor pod
@@ -123,9 +124,21 @@ The CLI has to trust Keycloak's certificate: put the cluster's ingress CA in a
 bundle and point `SSL_CERT_FILE` at it. If the login fails with a DNS error,
 add the Keycloak host to `/etc/hosts` with the CRC IP address (`crc ip`).
 
+Found while testing Claude Code in a sandbox:
+
+- The filesystem part of the policy applies too: a program outside the listed
+  directories cannot be run. The universal developer image keeps Node under
+  `/home/tooling`, so `/home` had to be added to `read_only`.
+- `npm install` of a scoped package needs the registry endpoint to have
+  `protocol: rest`, `access: full` and `allow_encoded_slash: true`, with the
+  `node` binary of the image under `binaries`.
+- Claude Code also tries to send telemetry to a Datadog host. That stays
+  denied, and Claude Code works without it.
+
 The policy format has no rule that allows all hosts: `*` and top-level-domain
 wildcards are rejected. Subdomain wildcards such as `*.example.com` pass
-`openshell policy lint`, but were not tested on a sandbox.
+`openshell policy lint`, but were not tested on a sandbox. Wildcards in binary
+paths (`*`, `**`) work.
 
 Undo: `openshell --gateway-insecure policy delete --global` for the global
 policy; a sandbox's policy goes away with the sandbox.

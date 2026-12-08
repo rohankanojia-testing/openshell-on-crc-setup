@@ -81,6 +81,55 @@ stops working until the gateway is rolled back.
 
 Undo: `./configure-gateway-oidc.sh rollback`
 
+## Step 4 (optional): Allow sandboxes to reach GitHub and the Claude API
+
+OpenShell denies every outbound connection of a sandbox until a sandbox policy
+allows it. `demo-policy.yaml` is an example that allows:
+
+- Git over HTTPS from `github.com`, for the `git` programs only
+- `api.anthropic.com`, for the programs listed under `binaries`. It lists
+  `/usr/bin/curl`, which is what it was tested with: replace it with the
+  program that calls the API in your sandbox image.
+
+Everything else stays denied. A blocked connection shows up as a `DENIED` line,
+with the program and the host, in the log of the sandbox's supervisor pod
+(`oc logs -n openshell -l openshell.ai/boundary-role=supervisor`).
+
+Log the `openshell` CLI in with the operator's client, through a port-forward:
+
+```bash
+export OPENSHELL_OIDC_CLIENT_SECRET=$(oc get secret -n keycloak keycloak-openshell-client -o jsonpath='{.data.clientSecret}' | base64 -d)
+oc port-forward -n openshell svc/openshell 18080:8080 &
+openshell gateway add https://127.0.0.1:18080 --name crc --gateway-insecure \
+  --oidc-issuer https://keycloak-keycloak.apps-crc.testing/realms/openshell \
+  --oidc-client-id devworkspace-operator --oidc-audience openshell-cli
+```
+
+Then apply the policy to one sandbox, or to all of them:
+
+```bash
+openshell --gateway-insecure --workspace <workspace> policy set <sandbox> --policy demo-policy.yaml --wait
+openshell --gateway-insecure policy set --global --yes --policy demo-policy.yaml
+```
+
+For a sandbox of the DevWorkspace operator, `<workspace>` is the DevWorkspace's
+namespace and `<sandbox>` is the value of its
+`controller.devfile.io/openshell-sandbox` annotation.
+
+Only the per-sandbox form was tested. A running sandbox loads a new policy
+within about a minute.
+
+The CLI has to trust Keycloak's certificate: put the cluster's ingress CA in a
+bundle and point `SSL_CERT_FILE` at it. If the login fails with a DNS error,
+add the Keycloak host to `/etc/hosts` with the CRC IP address (`crc ip`).
+
+The policy format has no rule that allows all hosts: `*` and top-level-domain
+wildcards are rejected. Subdomain wildcards such as `*.example.com` pass
+`openshell policy lint`, but were not tested on a sandbox.
+
+Undo: `openshell --gateway-insecure policy delete --global` for the global
+policy; a sandbox's policy goes away with the sandbox.
+
 ## Next: configure the DevWorkspace operator
 
 Configuring the operator and the test cases for the `openshell` workload kind
@@ -99,4 +148,4 @@ this setup.
 - `install-openshell.sh` has not been run end to end on a fresh cluster yet; it
   was reconstructed from how the cluster these scripts were tested on was
   installed.
-- By default the gateway gives a sandbox no outbound network access.
+- By default a sandbox has no outbound network access: see step 4.

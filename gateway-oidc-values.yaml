@@ -1,0 +1,21 @@
+# Values added to the existing OpenShell release to switch client authentication
+# from mTLS to OIDC, with the Keycloak installed by install-keycloak.sh.
+# Applied on top of the release's current values (helm upgrade --reuse-values).
+server:
+  oidc:
+    # Must equal the "iss" claim of the tokens exactly.
+    issuer: https://keycloak-keycloak.apps-crc.testing/realms/openshell
+    # Expected "aud" claim. The Keycloak client adds it with an audience mapper.
+    audience: openshell-cli
+    # Where Keycloak puts realm roles in the token.
+    rolesClaim: realm_access.roles
+    adminRole: openshell-admin
+    userRole: openshell-user
+    # ConfigMap in the gateway's namespace, key ca.crt: the CA of the cluster's
+    # ingress, which signs the Keycloak Route's certificate.
+    caConfigMapName: openshell-oidc-ca
+  tls:
+    # Stop requiring a client certificate. The gateway stays HTTPS; clients are
+    # identified by their OIDC token instead. The chart documents this as the
+    # setting to pair with OIDC.
+    enableMtls: false

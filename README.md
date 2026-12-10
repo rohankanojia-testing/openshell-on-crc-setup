@@ -143,6 +143,34 @@ paths (`*`, `**`) work.
 Undo: `openshell --gateway-insecure policy delete --global` for the global
 policy; a sandbox's policy goes away with the sandbox.
 
+## Step 5 (optional): Install the OpenShell Dashboard
+
+```bash
+./install-console.sh
+```
+
+Installs the [OpenShell Dashboard](https://github.com/ai-openshell/console), a
+web admin UI for the gateway, in the `openshell` namespace behind sign-in
+through Keycloak. The script:
+
+- adds a client `console` and a user `openshell-admin`, with the role
+  `openshell-admin`, to the realm
+- installs the dashboard's Helm chart (0.1.6) with a Route, and prints the URL
+  and how to read the user's generated password
+
+The gateway's OIDC settings are not changed. The dashboard's own guide uses the
+audience `openshell-api` and client roles; the script sets the `console` client
+up for the audience and realm roles this gateway already accepts.
+
+Keycloak runs with an in-memory database, so the client and the user are lost
+when its pod restarts. Run the script again to put them back; the password
+stays the same.
+
+Tested by signing in with a scripted flow and listing workspaces and sandboxes
+through the dashboard's API. The pages were not checked in a browser.
+
+Undo: `./install-console.sh uninstall`
+
 ## Next: configure the DevWorkspace operator
 
 Configuring the operator and the test cases for the `openshell` workload kind

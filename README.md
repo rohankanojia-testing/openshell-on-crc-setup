@@ -1,8 +1,8 @@
-# OpenShell on CRC
+# OpenShell on OpenShift
 
 Scripts that install an [OpenShell](https://github.com/NVIDIA/OpenShell) gateway
-on an OpenShift Local (CRC) cluster and set it up to authenticate clients with
-OIDC, using a Keycloak that the scripts also install.
+on OpenShift and set it up to authenticate clients with OIDC, using a Keycloak
+that the scripts also install. The setup was tested on OpenShift Local (CRC).
 
 They were written to test the `openshell` workload kind of the
 [DevWorkspace operator](https://github.com/devfile/devworkspace-operator)
@@ -13,7 +13,8 @@ not use it for anything that matters.
 
 ## Requirements
 
-- A CRC cluster, and `oc` logged in as a cluster admin
+- An OpenShift cluster (CRC or another deployment), with `oc` logged in as a
+  cluster admin
 - `helm`, `jq`, `openssl`, `curl`
 
 Tested with OpenShell chart and gateway 0.1.10, agent-sandbox v1.0.12 and
@@ -76,8 +77,10 @@ Undo: `oc delete namespace keycloak`
 
 Switches the gateway from client certificates (mTLS) to OIDC, using
 `gateway-oidc-values.yaml`, and gives it the cluster's ingress CA so that it
-trusts Keycloak's Route. An `openshell` CLI set up with the client certificate
-stops working until the gateway is rolled back.
+trusts Keycloak's Route. The issuer is read from the Route, so the same setup
+works with CRC's `apps-crc.testing` domain and other OpenShift ingress domains.
+An `openshell` CLI set up with the client certificate stops working until the
+gateway is rolled back.
 
 Undo: `./configure-gateway-oidc.sh rollback`
 
@@ -99,18 +102,27 @@ with the program and the host, in the log of the sandbox's supervisor pod
 Log the `openshell` CLI in with the operator's client, through a port-forward:
 
 ```bash
-export OPENSHELL_OIDC_CLIENT_SECRET=$(oc get secret -n keycloak keycloak-openshell-client -o jsonpath='{.data.clientSecret}' | base64 -d)
-oc port-forward -n openshell svc/openshell 18080:8080 &
-openshell gateway add https://127.0.0.1:18080 --name crc --gateway-insecure \
-  --oidc-issuer https://keycloak-keycloak.apps-crc.testing/realms/openshell \
+KEYCLOAK_NAMESPACE="${KEYCLOAK_NAMESPACE:-keycloak}"
+OPENSHELL_NAMESPACE="${OPENSHELL_NAMESPACE:-openshell}"
+REALM="${REALM:-openshell}"
+export OPENSHELL_OIDC_CLIENT_SECRET=$(oc get secret -n "$KEYCLOAK_NAMESPACE" keycloak-openshell-client -o jsonpath='{.data.clientSecret}' | base64 -d)
+KEYCLOAK_HOST="$(oc -n "$KEYCLOAK_NAMESPACE" get route keycloak -o jsonpath='{.spec.host}')"
+export SSL_CERT_FILE="$(mktemp /tmp/openshell-ca-bundle.XXXXXX)"
+oc -n openshift-config-managed get configmap default-ingress-cert -o jsonpath='{.data.ca-bundle\.crt}' > "$SSL_CERT_FILE"
+mkdir -p ~/.config/openshell/gateways/openshift/mtls
+oc -n "$OPENSHELL_NAMESPACE" get secret openshell-server-tls -o jsonpath='{.data.ca\.crt}' | base64 -d > ~/.config/openshell/gateways/openshift/mtls/ca.crt
+chmod 600 ~/.config/openshell/gateways/openshift/mtls/ca.crt
+oc port-forward -n "$OPENSHELL_NAMESPACE" svc/openshell 18080:8080 &
+openshell gateway add https://127.0.0.1:18080 --name openshift \
+  --oidc-issuer "https://${KEYCLOAK_HOST}/realms/${REALM}" \
   --oidc-client-id devworkspace-operator --oidc-audience openshell-cli
 ```
 
 Then apply the policy to one sandbox, or to all of them:
 
 ```bash
-openshell --gateway-insecure --workspace <workspace> policy set <sandbox> --policy demo-policy.yaml --wait
-openshell --gateway-insecure policy set --global --yes --policy demo-policy.yaml
+openshell --workspace <workspace> policy set <sandbox> --policy demo-policy.yaml --wait
+openshell policy set --global --yes --policy demo-policy.yaml
 ```
 
 For a sandbox of the DevWorkspace operator, `<workspace>` is the DevWorkspace's
@@ -120,9 +132,12 @@ namespace and `<sandbox>` is the value of its
 Only the per-sandbox form was tested. A running sandbox loads a new policy
 within about a minute.
 
-The CLI has to trust Keycloak's certificate: put the cluster's ingress CA in a
-bundle and point `SSL_CERT_FILE` at it. If the login fails with a DNS error,
-add the Keycloak host to `/etc/hosts` with the CRC IP address (`crc ip`).
+`SSL_CERT_FILE` trusts Keycloak's Route certificate, and the gateway CA is
+stored in the CLI's per-gateway `mtls/ca.crt` file. Keep
+`OPENSHELL_OIDC_CLIENT_SECRET` set so the CLI can refresh its client-credentials
+token. If login fails with a DNS error, make sure the Keycloak Route host
+resolves from your workstation. For CRC, you can add it to `/etc/hosts` with the
+CRC IP address (`crc ip`).
 
 Found while testing Claude Code in a sandbox:
 
@@ -179,14 +194,16 @@ are described here:
 https://gist.github.com/rohanKanojia/afe2a3203a709d11fccb7678ad8d90a8
 
 Its section "Values for OpenShell and Keycloak on CRC" has the values that match
-this setup.
+this setup. For another OpenShift domain, set the operator's issuer and trusted
+CA to match the Keycloak Route and the cluster ingress CA as well.
 
 ## Notes
 
 - Namespaces can be changed with `OPENSHELL_NAMESPACE` and `KEYCLOAK_NAMESPACE`.
-  `gateway-oidc-values.yaml` contains the issuer URL for the default Keycloak
-  namespace on CRC; change it if you change the namespace or the cluster domain.
-- `install-openshell.sh` has not been run end to end on a fresh cluster yet; it
-  was reconstructed from how the cluster these scripts were tested on was
-  installed.
+  The OIDC configuration script reads the Keycloak Route and derives its issuer,
+  including when `REALM` or the cluster domain changes.
+- Agent Sandbox, OpenShell, Keycloak, and gateway OIDC were tested on a fresh
+  OpenShift 5.0.0 nightly cluster (Kubernetes 1.36.7, OVNKubernetes), as well as
+  CRC. A sandbox was created and ran a smoke command there; the sample network
+  policy and optional dashboard were not tested on that non-CRC cluster.
 - By default a sandbox has no outbound network access: see step 4.

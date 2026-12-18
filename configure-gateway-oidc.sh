@@ -14,6 +14,8 @@ set -euo pipefail
 
 RELEASE="${OPENSHELL_RELEASE:-openshell}"
 GATEWAY_NAMESPACE="${OPENSHELL_NAMESPACE:-openshell}"
+KEYCLOAK_NAMESPACE="${KEYCLOAK_NAMESPACE:-keycloak}"
+REALM="${REALM:-openshell}"
 CHART="${OPENSHELL_CHART:-oci://quay.io/ai-openshell/charts/openshell}"
 CA_CONFIGMAP="openshell-oidc-ca"
 VALUES="$(cd "$(dirname "$0")" && pwd)/gateway-oidc-values.yaml"
@@ -22,6 +24,18 @@ ACTION="${1:-preview}"
 for tool in oc helm jq diff; do
   command -v "$tool" >/dev/null || { echo "error: $tool is required" >&2; exit 1; }
 done
+
+# Use the Route host that Keycloak actually advertises. This keeps the issuer
+# correct on CRC and on clusters with a different ingress domain.
+if ! KEYCLOAK_HOST="$(oc -n "$KEYCLOAK_NAMESPACE" get route keycloak -o jsonpath='{.spec.host}' 2>/dev/null)"; then
+  echo "error: could not read Route $KEYCLOAK_NAMESPACE/keycloak; run install-keycloak.sh first" >&2
+  exit 1
+fi
+[ -n "$KEYCLOAK_HOST" ] || {
+  echo "error: Route $KEYCLOAK_NAMESPACE/keycloak has no host; run install-keycloak.sh first" >&2
+  exit 1
+}
+OIDC_ISSUER="https://${KEYCLOAK_HOST}/realms/${REALM}"
 
 # Stay on the chart version that is installed: this script changes values only.
 CHART_VERSION="$(helm -n "$GATEWAY_NAMESPACE" list -f "^${RELEASE}\$" -o json | jq -r '.[0].app_version')"
@@ -39,13 +53,15 @@ gateway_toml() {
 case "$ACTION" in
   preview)
     echo "==> Release ${GATEWAY_NAMESPACE}/${RELEASE}, chart version ${CHART_VERSION} (unchanged)"
-    echo "==> Values to add (${VALUES}):"
-    grep -v '^\s*#' "$VALUES" | sed 's/^/    /'
+    echo "==> OIDC issuer from Route ${KEYCLOAK_NAMESPACE}/keycloak: ${OIDC_ISSUER}"
+    echo "==> Values to add (${VALUES}) plus the discovered issuer:"
+    sed '/^[[:space:]]*issuer:/d' "$VALUES" | grep -v '^[[:space:]]*#' | sed 's/^/    /'
+    printf '    server.oidc.issuer: %s\n' "$OIDC_ISSUER"
     echo
     echo "==> Change to gateway.toml (- now, + after):"
     helm -n "$GATEWAY_NAMESPACE" get manifest "$RELEASE" | gateway_toml > "$workdir/now.toml"
     helm -n "$GATEWAY_NAMESPACE" upgrade "$RELEASE" "$CHART" --version "$CHART_VERSION" \
-      --reuse-values -f "$VALUES" --dry-run=server -o json |
+      --reuse-values -f "$VALUES" --set-string "server.oidc.issuer=${OIDC_ISSUER}" --dry-run=server -o json |
       sed -n '/^{/,$p' | jq -r .manifest | gateway_toml > "$workdir/after.toml"
     [ -s "$workdir/now.toml" ] && [ -s "$workdir/after.toml" ] || { echo "error: could not render the gateway config" >&2; exit 1; }
     diff -u "$workdir/now.toml" "$workdir/after.toml" | tail -n +3 | sed 's/^/    /' || true
@@ -63,7 +79,7 @@ case "$ACTION" in
 
     echo "==> helm upgrade"
     helm -n "$GATEWAY_NAMESPACE" upgrade "$RELEASE" "$CHART" --version "$CHART_VERSION" \
-      --reuse-values -f "$VALUES" --wait --timeout 5m
+      --reuse-values -f "$VALUES" --set-string "server.oidc.issuer=${OIDC_ISSUER}" --wait --timeout 5m
 
     echo "==> Waiting for the gateway"
     oc -n "$GATEWAY_NAMESPACE" rollout status "statefulset/${RELEASE}" --timeout=5m

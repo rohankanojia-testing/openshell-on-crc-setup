@@ -4,7 +4,8 @@
 server:
   oidc:
     # Must equal the "iss" claim of the tokens exactly.
-    issuer: https://keycloak-keycloak.apps-crc.testing/realms/openshell
+    # configure-gateway-oidc.sh sets this from the Keycloak Route host.
+    issuer: ""
     # Expected "aud" claim. The Keycloak client adds it with an audience mapper.
     audience: openshell-cli
     # Where Keycloak puts realm roles in the token.
